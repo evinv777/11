@@ -1,0 +1,1198 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>海上霸主 — 科技旗艦版</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#0a4a6e;width:100%;height:100%;}
+  canvas{display:block;position:fixed;top:0;left:0;width:100%;height:100%;background:linear-gradient(to bottom, #1e5f7f 0%, #0d3d5a 50%, #062838 100%);}
+  #info{position:fixed;top:10px;left:10px;color:white;font-family:sans-serif;font-size:18px;z-index:10;}
+  #hud{position:fixed;right:10px;top:10px;color:white;font-family:sans-serif;font-size:14px;text-align:right;z-index:10;}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="info">武器: <span id="weaponName"></span></div>
+<div id="hud">SHIELD: <span id="shield">---</span> | DASH: Shift</div>
+
+<script>
+/* ======= 太空航母戰鬥指揮系統 (科技旗艦版 - 高級戰艦 v4.1 - 完整修正版) ======= */
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function resize(){ canvas.width = innerWidth; canvas.height = innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// --- 玩家（升級為太空航母） ---
+const player = {
+  x: canvas.width/2,
+  y: canvas.height/2,
+  r: 40,               // 船隻半徑維持在 40
+  speed: 7,            
+  baseSpeed: 7,
+  hp: 500,             
+  maxHp: 500,
+  armor: 0.25,         
+  shield: 300,         
+  maxShield: 300,
+  shieldRegen: 0.2,
+  angle: 0,
+  dashing: false,
+  dashTime: 0,
+  dashCooldown: 0,
+  dashDuration: 15,
+  dashCooldownMax: 150, 
+  engineGlow: 0        
+};
+
+// --- 遊戲物件 ---
+let enemies = [], bullets = [], particles = [], blackHoles = [], damageNumbers = []; // 傷害數字陣列已宣告
+let currentWeapon = 0;
+const keys = {};
+let mouse = {x: canvas.width/2, y: canvas.height/2};
+let shooting = false, fireCooldown = 0;
+let enemySpawnTimer = 0;
+
+// --- 未來科技武器清單 ---
+const weapons = [
+  {name:"量子脈衝槍", damage:50, speed:24, size:7, color:"#00ffff", fireRate:3, auto:true, shape:"quantum", effect:"quantum", barrelType:"dual"},
+  {name:"核聚變加農砲", damage:300, speed:18, size:20, color:"#ff3300", fireRate:70, auto:false, shape:"fusion", effect:"fusion", barrelType:"massive"},
+  {name:"次元裂縫炮", damage:250, speed:16, size:18, color:"#cc00ff", fireRate:80, auto:false, shape:"dimension", effect:"dimension", barrelType:"sphere"},
+  {name:"中子星衝擊波", damage:380, speed:10, size:25, color:"#00ccff", fireRate:110, auto:false, shape:"neutron", effect:"neutron", barrelType:"wide"},
+  {name:"暗物質殲滅者", damage:450, speed:14, size:22, color:"#1a0033", fireRate:140, auto:false, shape:"darkmatter", effect:"darkmatter", barrelType:"singularity"},
+  {name:"泰坦激光陣列", damage:120, speed:35, size:8, color:"#ffee00", fireRate:15, auto:true, shape:"titan", effect:"titan", barrelType:"helix"},
+  {name:"離子束發射器", damage:45, speed:26, size:6, color:"#00ddff", fireRate:2, auto:true, shape:"ion", effect:"ion", barrelType:"triple"},
+  {name:"星爆炸裂彈", damage:500, speed:12, size:28, color:"#ff6600", fireRate:170, auto:false, shape:"supernova", effect:"supernova", barrelType:"sphere"},
+  {name:"光子破壞者", damage:80, speed:30, size:8, color:"#ffff00", fireRate:10, auto:false, shape:"photon", effect:"photon", barrelType:"crystal"},
+  {name:"黑洞發生器", damage:40, speed:16, size:10, color:"#aa00ff", fireRate:60, auto:false, shape:"blackhole", effect:"blackhole", barrelType:"singularity"},
+  {name:"時空扭曲炮", damage:100, speed:16, size:12, color:"#66ff66", fireRate:45, auto:false, shape:"timewarp", effect:"timewarp", barrelType:"dimensional"},
+  {name:"重力吸附槍", damage:150, speed:12, size:15, color:"#ff8800", fireRate:50, auto:false, shape:"gravity", effect:"gravity", barrelType:"magnetic"} 
+];
+
+
+document.getElementById('weaponName').textContent = weapons[currentWeapon].name;
+
+// 海浪與海洋背景
+const waves = Array.from({length:30}, ()=>({
+  x:Math.random()*canvas.width, 
+  y:Math.random()*canvas.height, 
+  length:20+Math.random()*40, 
+  speed:0.5+Math.random()*1.5,
+  opacity:0.1+Math.random()*0.15
+}));
+
+// 海鷗
+const seagulls = Array.from({length:8}, ()=>({
+  x:Math.random()*canvas.width,
+  y:Math.random()*canvas.height*0.3,
+  speed:1+Math.random()*2,
+  flapPhase:Math.random()*Math.PI*2
+}));
+
+// 控制事件
+document.addEventListener('keydown', e => { keys[e.key] = true; if(e.key===' ') triggerUltimate(); if(e.key==='Shift') tryDash(); });
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// 修正後的滾輪事件
+document.addEventListener('wheel', e => {
+  e.preventDefault(); // 阻止頁面捲動
+  currentWeapon = (currentWeapon + (e.deltaY > 0 ? 1 : -1) + weapons.length) % weapons.length;
+  document.getElementById('weaponName').textContent = weapons[currentWeapon].name;
+});
+
+canvas.addEventListener('mousedown', ()=>shooting=true);
+canvas.addEventListener('mouseup', ()=>shooting=false);
+canvas.addEventListener('mousemove', e => mouse = {x: e.clientX, y: e.clientY});
+
+// 產生海盜船
+function spawnEnemy(count=1){
+  for(let i=0;i<count;i++){
+    const margin = 80;
+    let x = Math.random()*(canvas.width-2*margin)+margin;
+    let y = Math.random()*(canvas.height-2*margin)+margin;
+    // 避免生成太靠近玩家
+    if(Math.hypot(x-player.x,y-player.y) < 120){
+      x = (x + canvas.width/2 + 200) % canvas.width;
+      y = (y + canvas.height/2 + 200) % canvas.height;
+    }
+    enemies.push({
+      x, y, 
+      r:20, 
+      hp:80+Math.random()*70, 
+      maxHp:0,
+      type: Math.random() < 0.3 ? 'big' : 'small', // 大型或小型海盜船
+      sailPhase: Math.random()*Math.PI*2,
+      fireCooldown: 60 + Math.random()*60 // 新增敵方射擊冷卻
+    });
+  }
+}
+for(let i=0;i<10;i++) spawnEnemy();
+
+// 射擊邏輯（根據武器類型調整發射點）
+function shoot(){
+  const w = weapons[currentWeapon];
+  if(fireCooldown>0) return;
+  fireCooldown = w.fireRate;
+  const ang = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+  
+  // 根據槍管類型決定發射點
+  let offsets = [];
+  const t = Date.now() * 0.01;   // 統一時間變數
+  const s = Math.sin(t);
+  const c = Math.cos(t);
+  
+  const weaponBarrelDistance = player.r * 1.0; // 讓武器掛載在更外側
+  const weaponBarrelAngleOffset = Math.PI/2; // 從船的兩側發射
+
+  switch(w.barrelType){
+
+    case "dual": // 雙管
+      offsets = [
+        {x: Math.cos(ang + weaponBarrelAngleOffset)*weaponBarrelDistance, y: Math.sin(ang + weaponBarrelAngleOffset)*weaponBarrelDistance},
+        {x: Math.cos(ang - weaponBarrelAngleOffset)*weaponBarrelDistance, y: Math.sin(ang - weaponBarrelAngleOffset)*weaponBarrelDistance}
+      ];
+      break;
+    case "triple": // 三管
+      offsets = [
+        {x: Math.cos(ang) * (player.r+5), y: Math.sin(ang) * (player.r+5)},
+        {x: Math.cos(ang + weaponBarrelAngleOffset)*weaponBarrelDistance*0.5, y: Math.sin(ang + weaponBarrelAngleOffset)*weaponBarrelDistance*0.5},
+        {x: Math.cos(ang - weaponBarrelAngleOffset)*weaponBarrelDistance*0.5, y: Math.sin(ang - weaponBarrelAngleOffset)*weaponBarrelDistance*0.5}
+      ];
+      break;
+    default:
+      offsets = [{x: Math.cos(ang) * (player.r+5), y: Math.sin(ang) * (player.r+5)}]; // 從船頭發射
+      break;
+  } // 這裡的 switch 語句已修復
+
+  
+  // 發射子彈
+  for(const off of offsets){
+    const sx = player.x + off.x, sy = player.y + off.y;
+    bullets.push({
+      x: sx, y: sy,
+      dx: Math.cos(ang) * w.speed,
+      dy: Math.sin(ang) * w.speed,
+      w: {...w},
+      life: 220,
+      trail: [],
+      angle: ang,
+      birthTime: Date.now(),
+      isEnemy: false // 標記為玩家子彈
+    });
+  }
+}
+
+// 敵人射擊邏輯
+function enemyShoot(e) {
+  if (e.fireCooldown > 0) return;
+
+  // 海盜船炮彈屬性 (慢速、高傷害、紅色)
+  const enemyWeapon = {
+    name: "Pirate Cannonball",
+    damage: e.type === 'big' ? 30 : 15, // 大船傷害更高
+    speed: 5,
+    size: e.type === 'big' ? 10 : 6,
+    color: "#a03000",
+    shape: "cannonball"
+  };
+  
+  // 瞄準玩家
+  const ang = Math.atan2(player.y - e.y, player.x - e.x);
+
+  // 設置射擊冷卻 (大船慢一點，小船快一點)
+  e.fireCooldown = e.type === 'big' ? 120 : 90;
+  
+  // 發射炮彈
+  bullets.push({
+    x: e.x, y: e.y,
+    dx: Math.cos(ang) * enemyWeapon.speed,
+    dy: Math.sin(ang) * enemyWeapon.speed,
+    w: enemyWeapon,
+    life: 300,
+    isEnemy: true // 標記為敵方子彈
+  });
+
+  // 產生開火煙霧粒子
+  spawnParticles(e.x + Math.cos(ang)*e.r, e.y + Math.sin(ang)*e.r, "#555555", 8);
+}
+
+
+// 終極：把場上海盜船炸成彩彈
+function triggerUltimate(){
+  enemies.forEach(e=>{
+    for(let j=0;j<30;j++){
+      bullets.push({
+        x:e.x, y:e.y,
+        dx:(Math.random()-0.5)*18,
+        dy:(Math.random()-0.5)*18,
+        w:{size:6,name:"ultimateParticle",color:`hsl(${Math.random()*60 + 10},100%,50%)`}, // 橙黃色爆炸
+        life:40,
+        isEnemy: false // 標記為玩家子彈
+      });
+    }
+  });
+  enemies.length = 0;
+}
+
+// 黑洞系統（強化版）
+function createBlackHole(x,y){
+  blackHoles.push({x,y,r:25,maxR:180,force:1.2,life:300}); // 更大更持久
+}
+function updateBlackHoles(){
+  for(const h of blackHoles){
+    if(h.r < h.maxR) h.r += 2;
+    // 對敵人吸力與傷害（增強）
+    for(const e of enemies){
+      const dx = h.x - e.x, dy = h.y - e.y, dist = Math.hypot(dx,dy);
+      if(dist < h.r){
+        const pull = h.force * (1 - dist/h.r);
+        e.x += dx * pull * 0.05;
+        e.y += dy * pull * 0.05;
+        e.hp -= 0.5; // 增加持續傷害
+        // 磁力時產生火花粒子
+        if(Math.random() < 0.2) particles.push({x:e.x + (Math.random()-0.5)*8, y:e.y + (Math.random()-0.5)*8, dx:(Math.random()-0.5)*3, dy:(Math.random()-0.5)*3, color:"purple", life:20});
+      }
+    }
+    h.life--;
+  }
+  blackHoles = blackHoles.filter(h => h.life > 0);
+}
+
+// 點到線段距離（用於軌道炮判定）
+function pointToLineDistance(px, py, x1, y1, x2, y2){
+  const A = px - x1, B = py - y1, C = x2 - x1, D = y2 - y1;
+  const dot = A * C + B * D;
+  const lenSq = C * C + D * D;
+  const param = lenSq !== 0 ? dot / lenSq : -1;
+  let xx, yy;
+  if(param < 0){ xx = x1; yy = y1; }
+  else if(param > 1){ xx = x2; yy = y2; }
+  else{ xx = x1 + param * C; yy = y1 + param * D; }
+  return Math.hypot(px - xx, py - yy);
+}
+
+// 粒子生成功能
+function spawnParticles(x,y,color,count=10){
+  for(let i=0;i<count;i++){
+    particles.push({
+      x, y,
+      dx: (Math.random()-0.5)*6,
+      dy: (Math.random()-0.5)*6,
+      color,
+      life: 8 + Math.random()*18
+    });
+  }
+}
+
+// 更新粒子
+function updateParticles(){
+  for(let i = particles.length-1; i>=0; i--){
+    const p = particles[i];
+    
+    // 電弧特效不移動
+    if(p.isArc){
+      p.life--;
+      if(p.life <= 0) particles.splice(i,1);
+      continue;
+    }
+    
+    p.x += p.dx; p.y += p.dy; p.life--;
+    p.dx *= 0.98; p.dy *= 0.98;
+    if(p.life <= 0) particles.splice(i,1);
+  }
+}
+
+// 更新子彈（包含命中檢測、各種特效觸發）
+function updateBullets(){
+  for(let i = bullets.length-1; i>=0; i--){
+    const b = bullets[i];
+    
+    // 特殊移動效果
+    if(b.w.effect === "timewarp"){
+      // ⭐ 時空扭曲：蛇形移動
+      const age = (Date.now() - b.birthTime) * 0.01;
+      b.x += b.dx + Math.sin(age) * 3; // 蛇形擺動更明顯
+      b.y += b.dy + Math.cos(age) * 3;
+    } else if(b.w.effect === "quantum"){
+      // 量子脈衝：隨機閃爍位置
+      b.x += b.dx + (Math.random()-0.5) * 1;
+      b.y += b.dy + (Math.random()-0.5) * 1;
+    } else if(b.w.effect === "gravity"){
+      // ⭐ 重力波動：緩慢加速
+      const ageFactor = (220 - b.life); // 剩餘壽命越少，ageFactor越大
+      const speedMult = 1 + ageFactor * 0.01; // 更強烈的加速
+      b.x += b.dx * speedMult;
+      b.y += b.dy * speedMult;
+      
+      // 讓子彈擁有微弱吸附效果
+      for(const e of enemies){
+        const dx = e.x - b.x, dy = e.y - b.y, dist = Math.hypot(dx,dy);
+        if(dist < 150){
+          const pull = 0.5 * (1 - dist/150); // 微弱吸附
+          e.x -= dx * pull * 0.01;
+          e.y -= dy * pull * 0.01;
+        }
+      }
+    } else {
+      b.x += b.dx; 
+      b.y += b.dy;
+    }
+    
+    if(b.life !== undefined) b.life--;
+    if(b.trail){ b.trail.push({x:b.x,y:b.y}); if(b.trail.length>15) b.trail.shift(); }
+    
+    if(!b.isEnemy){
+      // ** 玩家子彈命中敵人 **
+      for(const e of enemies){
+        const dx = e.x - b.x, dy = e.y - b.y, dist = Math.hypot(dx,dy);
+        if(dist < e.r + (b.w.size||4)){
+          // 命中
+          const dmg = (b.w.damage || 5);
+          e.hp -= dmg;
+          showDamage(e.x, e.y - 30, dmg, b.w.color); // 顯示基礎傷害
+            
+          // ⭐ 處理玩家子彈特效
+          switch (b.w.effect) {
+            case "quantum":
+              spawnParticles(b.x, b.y, "#00ffff", 50);
+              // 連鎖：機率從 0.6 提升到 0.8
+              const nearEnemies = enemies.filter(other => other !== e && Math.hypot(other.x-e.x, other.y-e.y) < 300);
+              if(nearEnemies.length > 0 && Math.random() < 0.8){
+                const target = nearEnemies[Math.floor(Math.random()*nearEnemies.length)];
+                const qDmg = dmg * 0.8;
+                target.hp -= qDmg;
+                showDamage(target.x, target.y - 30, qDmg, "#00ffff");
+                spawnParticles(target.x, target.y, "#00ffff", 40);
+                for(let i=0; i<10; i++){ particles.push({ x:b.x + (target.x-b.x)*i/10, y:b.y + (target.y-b.y)*i/10, dx:(Math.random()-0.5)*2, dy:(Math.random()-0.5)*2, color:"#00ffff", life:20 }); }
+              }
+              break;
+
+            case "fusion":
+              spawnParticles(b.x, b.y, "#ff3300", 150);
+              // 濺射範圍從 200 擴大到 250
+              for(const other of enemies){
+                const dist = Math.hypot(other.x-b.x, other.y-b.y);
+                if(dist < 250){
+                  const falloff = 1 - dist/250;
+                  const fusionDmg = dmg * falloff * 1.5;
+                  other.hp -= fusionDmg;
+                  showDamage(other.x, other.y - 30, fusionDmg, "#ff3300");
+                  other.burnStacks = (other.burnStacks || 0) + 90; // 灼燒時間增加
+                  spawnParticles(other.x, other.y, "#ff6600", Math.floor(50*falloff));
+                }
+              }
+              break;
+
+            case "timewarp": // ⭐ 新增效果：緩速
+              spawnParticles(b.x, b.y, b.w.color, 60);
+              e.slowStacks = (e.slowStacks || 0) + 150; // 緩速 150 幀
+              break;
+            
+            case "gravity": // ⭐ 新增效果：強烈吸附 + 震盪
+              spawnParticles(b.x, b.y, b.w.color, 80);
+              // 對周圍敵人產生強烈推開力（震盪波）
+              for(const other of enemies){
+                const dist = Math.hypot(other.x-b.x, other.y-b.y);
+                if(dist < 100){
+                  const push = 50 * (1 - dist/100);
+                  const ang = Math.atan2(other.y - b.y, other.x - b.x);
+                  other.x += Math.cos(ang) * push;
+                  other.y += Math.sin(ang) * push;
+                }
+              }
+              break;
+
+            case "titan":
+              spawnParticles(b.x, b.y, "#ffee00", 40);
+              // 濺射傷害從 0.5 提高到 0.7
+              const titanTargets = enemies.filter(other => {
+                const lineDist = pointToLineDistance(other.x, other.y, b.x-b.dx*10, b.y-b.dy*10, b.x, b.y);
+                return lineDist < 40;
+              });
+              for(const target of titanTargets){
+                if(target !== e){
+                  const titanDmg = dmg * 0.7;
+                  target.hp -= titanDmg;
+                  showDamage(target.x, target.y - 30, titanDmg, "#ffee00");
+                }
+                spawnParticles(target.x, target.y, "#ffee00", 30);
+              }
+              break;
+
+            case "blackhole":
+              createBlackHole(b.x, b.y);
+              spawnParticles(b.x, b.y, "#aa00ff", 100);
+              break;
+
+            default:
+              spawnParticles(b.x, b.y, b.w.color || "#ffffff", 10);
+              break;
+          }
+            
+          // 除了穿透武器 (titan, photon)，其他子彈都會消失
+          if(b.w.effect !== "titan" && b.w.effect !== "photon"){
+            bullets.splice(i,1);
+            break; // 跳出內層敵人迴圈
+          }
+        }
+      }
+    } else {
+      // ** 敵方子彈命中玩家 **
+      const dist = Math.hypot(player.x - b.x, player.y - b.y);
+      if(dist < player.r){
+        let damage = b.w.damage;
+        if(player.dashing){
+          damage = 0; // 衝刺時免疫傷害
+          showDamage(b.x, b.y, "Miss!", "#ffffff");
+        } else {
+          if(player.shield > 0){
+            player.shield -= damage;
+            showDamage(player.x, player.y + 50, damage, "#00bfff");
+          } else {
+            const finalDmg = damage * (1 - player.armor);
+            player.hp -= finalDmg;
+            showDamage(player.x, player.y + 50, finalDmg, "#ff4444");
+          }
+        }
+        
+        // 敵方炮彈爆炸特效
+        spawnParticles(b.x, b.y, "#a03000", 20);
+        bullets.splice(i, 1);
+        continue; // 處理下一個子彈
+      }
+    }
+
+    // 邊界或壽命到則刪除
+    if(b && b.life !== undefined && b.life <= 0) bullets.splice(i,1);
+    else if(b && (b.x < -50 || b.x > canvas.width+50 || b.y < -50 || b.y > canvas.height+50)) bullets.splice(i,1);
+  }
+}
+
+
+// 顯示傷害數字
+function showDamage(x, y, damage, color = "#ffffff") {
+  damageNumbers.push({
+    x, y,
+    damage: (typeof damage === 'number' ? Math.floor(damage) : damage), // 處理 Miss! 字串
+    color,
+    life: 60,
+    dy: -2
+  });
+}
+
+// **修復 ReferenceError 的關鍵：updateDamageNumbers 函式定義**
+function updateDamageNumbers() {
+  for(let i = damageNumbers.length - 1; i >= 0; i--) {
+    const dn = damageNumbers[i];
+    dn.y += dn.dy;
+    dn.life--;
+    dn.dy *= 0.95;
+    if(dn.life <= 0) damageNumbers.splice(i, 1);
+  }
+}
+
+
+// 繪製海盜船
+function drawPirateShip(e){
+  ctx.save();
+  ctx.translate(e.x, e.y);
+  
+  const isBig = e.type === 'big';
+  const size = isBig ? 1.3 : 1;
+  
+  // 船身
+  ctx.fillStyle = '#4a2511';
+  ctx.beginPath();
+  if(isBig){
+    // 大型海盜船
+    ctx.moveTo(-25*size, 0);
+    ctx.lineTo(-20*size, 15*size);
+    ctx.lineTo(20*size, 15*size);
+    ctx.lineTo(25*size, 0);
+    ctx.lineTo(20*size, -10*size);
+    ctx.lineTo(-20*size, -10*size);
+  } else {
+    // 小型海盜船
+    ctx.moveTo(-15*size, 0);
+    ctx.lineTo(-12*size, 12*size);
+    ctx.lineTo(12*size, 12*size);
+    ctx.lineTo(15*size, 0);
+    ctx.lineTo(12*size, -8*size);
+    ctx.lineTo(-12*size, -8*size);
+  }
+  ctx.closePath();
+  ctx.fill();
+  
+  // 船身裝飾
+  ctx.strokeStyle = '#2a1501';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  
+  // 桅杆
+  ctx.fillStyle = '#6b3410';
+  ctx.fillRect(-2*size, -25*size, 4*size, 30*size);
+  
+  // 船帆（會擺動）
+  const sailSway = Math.sin(e.sailPhase) * 3;
+  ctx.fillStyle = '#f0e6d2';
+  ctx.beginPath();
+  ctx.moveTo(-2*size, -20*size);
+  ctx.lineTo(-15*size + sailSway, -15*size);
+  ctx.lineTo(-15*size + sailSway, 0);
+  ctx.lineTo(-2*size, 5*size);
+  ctx.closePath();
+  ctx.fill();
+  
+  ctx.beginPath();
+  ctx.moveTo(2*size, -20*size);
+  ctx.lineTo(15*size + sailSway, -15*size);
+  ctx.lineTo(15*size + sailSway, 0);
+  ctx.lineTo(2*size, 5*size);
+  ctx.closePath();
+  ctx.fill();
+  
+  // 海盜旗（骷髏標誌）
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(-8*size, -25*size, 16*size, 12*size);
+  
+  // 骷髏圖案
+  ctx.fillStyle = '#ffffff';
+  // 頭骨
+  ctx.beginPath();
+  ctx.arc(0, -21*size, 3*size, 0, Math.PI*2);
+  ctx.fill();
+  // 眼睛
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(-2*size, -22*size, 1.5*size, 1.5*size);
+  ctx.fillRect(0.5*size, -22*size, 1.5*size, 1.5*size);
+  // 交叉骨頭
+  ctx.fillStyle = '#ffffff';
+  ctx.save();
+  ctx.rotate(Math.PI/4);
+  ctx.fillRect(-1*size, -18*size, 2*size, 8*size);
+  ctx.restore();
+  ctx.save();
+  ctx.rotate(-Math.PI/4);
+  ctx.fillRect(-1*size, -18*size, 2*size, 8*size);
+  ctx.restore();
+  
+  // 船舷火炮（大船才有）
+  if(isBig){
+    ctx.fillStyle = '#2a2a2a';
+    ctx.fillRect(-20*size, 5*size, 6*size, 3*size);
+    ctx.fillRect(14*size, 5*size, 6*size, 3*size);
+  }
+  
+  // 船尾波浪
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.beginPath();
+  ctx.arc(0, 15*size, 8*size, 0, Math.PI);
+  ctx.fill();
+  
+  ctx.restore();
+  
+  // 血條
+  ctx.fillStyle = 'rgba(139,69,19,0.7)';
+  ctx.fillRect(e.x - 20, e.y - e.r - 12, 40, 5);
+  ctx.fillStyle = '#ff4444';
+  ctx.fillRect(e.x - 20, e.y - e.r - 12, 40 * Math.max(0,e.hp) / 100, 5);
+  
+  // HP數字
+  ctx.fillStyle = 'white'; 
+  ctx.font = '12px sans-serif'; 
+  ctx.fillText(Math.max(0, Math.floor(e.hp)), e.x-10, e.y - e.r - 18);
+}
+
+
+// 更新海盜船 (新增射擊邏輯)
+function updateEnemies(){
+  for(let i = enemies.length-1; i>=0; i--){
+    const e = enemies[i];
+    if(e.hp <= 0){ 
+      // 海盜船爆炸效果
+      for(let j=0;j<20;j++){
+        particles.push({
+          x:e.x+(Math.random()-0.5)*30,
+          y:e.y+(Math.random()-0.5)*30,
+          dx:(Math.random()-0.5)*5,
+          dy:(Math.random()-0.5)*5,
+          color:['#ff6600','#ff9900','#8B4513'][Math.floor(Math.random()*3)],
+          life:20+Math.random()*20
+        });
+      }
+      enemies.splice(i,1); 
+      continue; 
+    }
+    
+    // 船帆動畫
+    e.sailPhase = (e.sailPhase + 0.02) % (Math.PI*2);
+    
+    // 灼燒效果（新增）
+    if(e.burnStacks > 0){
+      e.hp -= 0.8;
+      e.burnStacks -= 0.5;
+      if(Math.random() < 0.3) particles.push({x:e.x+(Math.random()-0.5)*20, y:e.y+(Math.random()-0.5)*20, dx:0, dy:-2, color:"#ff6600", life:15});
+    }
+    
+    // 時空減速效果（更強）
+    let moveSpeed = 1.6;
+    if(e.slowStacks > 0){
+      moveSpeed *= 0.2;
+      e.slowStacks--;
+      if(Math.random() < 0.15) particles.push({x:e.x+(Math.random()-0.5)*20, y:e.y+(Math.random()-0.5)*20, dx:0, dy:-1, color:"#8800ff", life:18});
+    }
+    
+    // 海盜船行為：追蹤 + 射擊
+    const dx = player.x - e.x, dy = player.y - e.y, dist = Math.hypot(dx,dy);
+    
+    if(dist > 0){
+      const angleToPlayer = Math.atan2(dy, dx);
+      // 如果距離太遠，則追近；如果距離適中 (100~300)，則停下來射擊
+      if(dist > 300) {
+        e.x += Math.cos(angleToPlayer) * moveSpeed;
+        e.y += Math.sin(angleToPlayer) * moveSpeed;
+      } else if (dist < 100) {
+        // 太近則後退
+        e.x -= Math.cos(angleToPlayer) * moveSpeed * 0.5;
+        e.y -= Math.sin(angleToPlayer) * moveSpeed * 0.5;
+      } else {
+        // 適中距離：維持位置
+      }
+      
+      // 射擊邏輯
+      e.fireCooldown--;
+      if (dist < 400 && e.fireCooldown <= 0) {
+        enemyShoot(e);
+      }
+
+      // 海盜船產生水花
+      if(Math.random() < 0.1){
+        particles.push({
+          x:e.x+(Math.random()-0.5)*15,
+          y:e.y+e.r,
+          dx:(Math.random()-0.5)*1,
+          dy:Math.random()*2,
+          color:"rgba(255,255,255,0.8)",
+          life:15
+        });
+      }
+    }
+  } // 結束敵人 for 迴圈
+  
+  // 如果敵人數量少於 5 個，就產生更多敵人
+  enemySpawnTimer++;
+  if(enemySpawnTimer > 180 && enemies.length < 15){
+    spawnEnemy(Math.floor(Math.random()*3)+1);
+    enemySpawnTimer = 0;
+  }
+}
+
+
+// 繪製背景 (海浪/海鷗)
+function drawBackground(){
+  // 繪製海浪
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+  for(const w of waves){
+    ctx.globalAlpha = w.opacity;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(w.x, w.y, w.length, 0, Math.PI*2);
+    ctx.stroke();
+    w.x += w.speed * 0.5;
+    w.y += w.speed * 0.1;
+    if(w.x > canvas.width + w.length) w.x = -w.length;
+    if(w.y > canvas.height + w.length) w.y = -w.length;
+  }
+  ctx.globalAlpha = 1;
+
+  // 繪製海鷗
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  for(const s of seagulls){
+    ctx.beginPath();
+    const flap = Math.sin(s.flapPhase) * 5;
+    ctx.moveTo(s.x - 10, s.y);
+    ctx.lineTo(s.x, s.y - 5 - flap);
+    ctx.lineTo(s.x + 10, s.y);
+    ctx.stroke();
+    s.x += s.speed;
+    s.flapPhase += 0.1;
+    if(s.x > canvas.width + 10) s.x = -10;
+  }
+}
+
+// 繪製單個武器掛載點 (砲管)
+function drawWeaponMount(r, angle, barrelType) {
+  ctx.save();
+  ctx.rotate(angle);
+
+  const weaponColor = weapons[currentWeapon].color;
+  const t = Date.now() * 0.005;
+
+  // 砲管設定
+  let barrelLength = r * 0.7;
+  let barrelWidth = 10 * (r / 40); // 砲管寬度根據船體縮放
+  let offsets = [0];
+
+  if (barrelType === "dual") {
+    offsets = [-5 * (r / 40), 5 * (r / 40)]; // 根據船體縮放間距
+    barrelLength = r * 0.6;
+    barrelWidth = 5 * (r / 40);
+  } else if (barrelType === "triple") {
+    offsets = [-8 * (r / 40), 0, 8 * (r / 40)];
+    barrelLength = r * 0.5;
+    barrelWidth = 4 * (r / 40);
+  } else if (barrelType === "massive" || barrelType === "wide" || barrelType === "sphere" || barrelType === "singularity" || barrelType === "crystal" || barrelType === "dimensional" || barrelType === "magnetic") {
+    // 特殊大口徑武器調整
+    barrelLength = r * 0.5;
+    barrelWidth = 15 * (r / 40);
+    // 繪製一個更誇張的發射器
+    ctx.fillStyle = '#2c2f33';
+    ctx.fillRect(r * 0.5, -barrelWidth, r * 0.3, barrelWidth * 2);
+    // 取消後續的標準砲管繪製
+    ctx.restore(); 
+    return;
+  }
+
+  const mountOffset = r * 0.9; // 讓砲管稍微突出船頭
+
+  for (const offset of offsets) {
+    // 砲管本體 (深色)
+    ctx.fillStyle = '#40444b';
+    ctx.fillRect(mountOffset, offset - barrelWidth / 2, barrelLength, barrelWidth);
+
+    // 砲口發光 (使用當前武器顏色)
+    ctx.fillStyle = weaponColor;
+    ctx.shadowColor = weaponColor;
+    ctx.shadowBlur = fireCooldown > weapons[currentWeapon].fireRate * 0.5 ? 0 : 8; // 射擊時發光
+    ctx.globalAlpha = 0.6 + Math.sin(t * 5) * 0.3;
+    // 繪製槍口 (稍微變寬)
+    ctx.fillRect(mountOffset + barrelLength - 5 * (r / 40), offset - barrelWidth, 10 * (r / 40), barrelWidth * 2);
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+  }
+
+  ctx.restore();
+}
+
+
+// ** 🚀 升級後的 drawPlayer 函式 (高級未來旗艦) **
+function drawPlayer(){
+  const r = player.r;
+  player.angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+  
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(player.angle);
+  
+  // 引擎噴射光（衝刺時）
+  if(player.dashing){
+    player.engineGlow = Math.min(1, player.engineGlow + 0.1);
+  } else {
+    player.engineGlow = Math.max(0, player.engineGlow - 0.05);
+  }
+  
+  // ** 1. 核心船體：流線型設計 **
+  ctx.fillStyle = '#40444b'; // 深鐵灰色
+  ctx.beginPath();
+  // 船頭 (尖銳)
+  ctx.moveTo(r*1.5, 0); 
+  // 兩側甲板
+  ctx.lineTo(r*0.5, r*0.8);
+  ctx.lineTo(-r*1.0, r*0.5);
+  // 船尾推進器口
+  ctx.lineTo(-r*1.2, r*0.4);
+  ctx.lineTo(-r*1.3, r*0.2); 
+  ctx.lineTo(-r*1.3, -r*0.2);
+  ctx.lineTo(-r*1.2, -r*0.4);
+  // 回到另一側甲板
+  ctx.lineTo(-r*1.0, -r*0.5);
+  ctx.lineTo(r*0.5, -r*0.8);
+  ctx.closePath();
+  ctx.fill();
+  
+  // ** 2. 裝甲層與細節 **
+  ctx.strokeStyle = '#2c2f33'; // 裝甲縫隙線
+  ctx.lineWidth = 2 * (r / 40);
+  ctx.stroke();
+  
+  ctx.fillStyle = '#7289da'; // 能源核心/光帶 (藍紫色)
+  
+  // 側邊能源導軌/光帶
+  ctx.fillRect(-r*0.9, r*0.55, r*1.5, r*0.1);
+  ctx.fillRect(-r*0.9, -r*0.65, r*1.5, r*0.1);
+  
+  // 艦橋/指揮塔 (位於後上方)
+  ctx.fillStyle = '#99aab5';
+  ctx.fillRect(-r*0.5, -r*0.2, r*0.3, r*0.4);
+  ctx.fillStyle = '#00bfff'; // 偵測窗
+  ctx.fillRect(-r*0.45, -r*0.1, r*0.2, r*0.2);
+  
+  // ** 3. 武器掛載與砲管 **
+  const currentBarrelType = weapons[currentWeapon].barrelType;
+  drawWeaponMount(r, 0, currentBarrelType); // 沿著玩家角度繪製砲管
+  
+  // ** 4. 推進器和噴射火焰 **
+  // 推進器外殼 (深色)
+  ctx.fillStyle = '#202225';
+  ctx.fillRect(-r*1.4, -r*0.3, r*0.2, r*0.6);
+  
+  // 噴射火焰 (藍色)
+  if(player.engineGlow > 0){
+    const glow = player.engineGlow * 15 * (r / 40); // 光效大小隨船體縮放
+    ctx.fillStyle = `rgba(0, 255, 255, ${player.engineGlow * 0.8})`;
+    ctx.shadowColor = '#00ffff';
+    ctx.shadowBlur = 10 * player.engineGlow;
+    
+    ctx.beginPath();
+    ctx.moveTo(-r*1.2, r*0.2);
+    ctx.lineTo(-r*1.5 - glow, 0);
+    ctx.lineTo(-r*1.2, -r*0.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+  
+  ctx.restore();
+  
+  // 護盾（藍色光罩）
+  if(player.shield > 0){
+    // 護盾環繞粒子 (新)
+    if(player.shield > 0 && Math.random() < 0.3){
+      const shieldR = player.r + 5;
+      const ang = Math.random() * Math.PI * 2;
+      particles.push({
+        x: player.x + Math.cos(ang) * shieldR,
+        y: player.y + Math.sin(ang) * shieldR,
+        dx: Math.cos(ang) * 0.5,
+        dy: Math.sin(ang) * 0.5,
+        color: "rgba(0, 191, 255, 0.8)",
+        life: 10
+      });
+    }
+    
+    ctx.save();
+    const shieldAlpha = 0.1 + player.shield/player.maxShield * 0.2;
+    ctx.strokeStyle = `rgba(0, 191, 255, ${shieldAlpha})`;
+    ctx.lineWidth = 5 * (r / 40); // 護盾線條隨船體縮放
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.r + 3, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 護盾條 (位置調整以適應更小的船)
+  ctx.fillStyle = '#606a72';
+  // 護盾背景
+  ctx.fillRect(player.x - 25, player.y + r + 10, 50, 6); 
+  // 護盾值
+  ctx.fillStyle = '#00bfff';
+  ctx.fillRect(player.x - 25, player.y + r + 10, 50 * player.shield / player.maxShield, 6);
+}
+
+// 繪製子彈
+function drawBullets(){
+  for(const b of bullets){
+    // 繪製尾跡 (玩家子彈才有尾跡)
+    if(!b.isEnemy && b.trail){
+      ctx.save();
+      ctx.strokeStyle = b.w.color;
+      ctx.globalAlpha = 0.5;
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y);
+      for(let i=b.trail.length-1; i>=0; i--){
+        ctx.lineTo(b.trail[i].x, b.trail[i].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = b.w.color;
+    const size = b.w.size || 4;
+    
+    if(b.isEnemy) {
+      // 敵方炮彈繪製 (深紅色圓球)
+      ctx.fillStyle = "#a03000";
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, size, 0, Math.PI*2);
+      ctx.fill();
+      // 加上火花邊緣
+      ctx.strokeStyle = "#ff6600";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    // 根據形狀繪製玩家子彈
+    else {
+      switch(b.w.shape){
+        case "quantum": // 量子脈衝
+          ctx.globalAlpha = 0.7 + Math.sin(Date.now()*0.02) * 0.3;
+          ctx.fillRect(b.x - size/2, b.y - size/2, size, size);
+          ctx.globalAlpha = 1;
+          break;
+        case "fusion": // 核聚變
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size, 0, Math.PI*2);
+          ctx.shadowColor = b.w.color;
+          ctx.shadowBlur = 10;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          break;
+        case "dimension": // 次元裂縫
+          ctx.fillRect(b.x - size, b.y - 1, size*2, 2);
+          ctx.fillRect(b.x - 1, b.y - size, 2, size*2);
+          break;
+        case "neutron": // 中子星衝擊波
+          ctx.globalAlpha = 0.4;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size + Math.sin(Date.now()*0.01)*5, 0, Math.PI*2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          break;
+        case "darkmatter": // 暗物質
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size * (1 + Math.sin(Date.now()*0.01)*0.1), 0, Math.PI*2);
+          ctx.fill();
+          break;
+        case "titan": // 泰坦激光
+          ctx.save();
+          ctx.translate(b.x, b.y);
+          ctx.rotate(b.angle);
+          ctx.fillRect(-10, -1.5, 20, 3);
+          ctx.restore();
+          break;
+        case "photon": // 光子破壞者
+          ctx.save();
+          ctx.translate(b.x, b.y);
+          ctx.rotate(b.angle + Math.PI/4);
+          ctx.fillRect(-size/2, -size/2, size, size);
+          ctx.restore();
+          break;
+        case "blackhole": // 黑洞發生器
+          ctx.fillStyle = '#000000';
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size, 0, Math.PI*2);
+          ctx.fill();
+          ctx.fillStyle = b.w.color;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size * 0.5, 0, Math.PI*2);
+          ctx.fill();
+          break;
+        case "timewarp": // ⭐ 時空扭曲炮
+          ctx.save();
+          ctx.translate(b.x, b.y);
+          ctx.rotate(b.angle);
+          ctx.fillStyle = b.w.color;
+          ctx.fillRect(-size*0.5, -size*0.5, size, size);
+          ctx.restore();
+          break;
+        case "gravity": // ⭐ 重力吸附槍
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size, 0, Math.PI*2);
+          ctx.fill();
+          ctx.strokeStyle = b.w.color;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          break;
+        default:
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, size/2, 0, Math.PI*2);
+          ctx.fill();
+      }
+    }
+  }
+}
+
+
+// 繪製粒子
+function drawParticles(){
+  for(const p of particles){
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = p.life / (p.life + 10);
+    if(p.isArc){
+      // 繪製電弧
+      ctx.save();
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      // 簡化閃電線條
+      ctx.moveTo(p.x, p.y);
+      const dx = p.targetX - p.x;
+      const dy = p.targetY - p.y;
+      const dist = Math.hypot(dx,dy);
+      const segments = 5;
+      for(let i=1; i<segments; i++){
+        const tx = p.x + dx * i/segments + (Math.random()-0.5) * 10;
+        const ty = p.y + dy * i/segments + (Math.random()-0.5) * 10;
+        ctx.lineTo(tx, ty);
+      }
+      ctx.lineTo(p.targetX, p.targetY);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // 繪製一般粒子
+      ctx.fillRect(p.x, p.y, 2, 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 繪製黑洞
+function drawBlackHoles(){
+  for(const h of blackHoles){
+    // 外層光環
+    ctx.fillStyle = 'rgba(170, 0, 255, 0.1)';
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, h.r, 0, Math.PI*2);
+    ctx.fill();
+    // 內層核心
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, h.r * 0.3, 0, Math.PI*2);
+    ctx.fill();
+    // 漩渦特效
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    const rotation = Date.now() * 0.005;
+    ctx.rotate(rotation);
+    ctx.strokeStyle = 'rgba(200, 0, 255, 0.5)';
+    ctx.lineWidth = 1;
+    for(let i=0; i<3; i++){
+      ctx.beginPath();
+      ctx.arc(0, 0, h.r * 0.7, i * Math.PI*2/3, (i+0.5) * Math.PI*2/3);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+
+// 繪製傷害數字
+function drawDamageNumbers() {
+  ctx.textAlign = 'center';
+  for(const dn of damageNumbers) {
+    // 傷害數字顏色、字體和透明度隨生命值衰減
+    const alpha = dn.life / 60; 
+    ctx.fillStyle = dn.color.replace(')', `, ${alpha})`).replace('rgb(', 'rgba(').replace('hsl(', 'hsla(');
+    ctx.font = `bold ${16 + (60 - dn.life) * 0.1}px sans-serif`; // 剛出現時稍大
+    ctx.fillText(dn.damage, dn.x, dn.y);
+  }
+}
+
+
+// 更新玩家狀態
+function updatePlayer(){
+  // 移動
+  let dx = 0, dy = 0;
+  if(keys['w'] || keys['W']) dy -= 1;
+  if(keys['s'] || keys['S']) dy += 1;
+  if(keys['a'] || keys['A']) dx -= 1;
+  if(keys['d'] || keys['D']) dx += 1;
+  
+  const mag = Math.hypot(dx,dy);
+  if(mag > 0){
+    player.x += dx/mag * player.speed;
+    player.y += dy/mag * player.speed;
+  }
+  
+  // 衝刺
+  if(player.dashTime > 0){
+    player.dashing = true;
+    player.dashTime--;
+    player.speed = player.baseSpeed * 3;
+  } else {
+    player.dashing = false;
+    player.speed = player.baseSpeed;
+    player.dashCooldown = Math.max(0, player.dashCooldown - 1);
+  }
+  
+  // 護盾回復
+  player.shield = Math.min(player.maxShield, player.shield + player.shieldRegen);
+  
+  // 邊界限制
+  player.x = Math.max(player.r, Math.min(canvas.width - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(canvas.height - player.r, player.y));
+  
+  // 射擊
+  if(shooting && (weapons[currentWeapon].auto || fireCooldown === 0)) shoot();
+  fireCooldown = Math.max(0, fireCooldown - 1);
+  
+  // 玩家撞擊敵人（只造成傷害，不受到傷害）
+  for(const e of enemies){
+    const dist = Math.hypot(player.x-e.x, player.y-e.y);
+    if(dist < player.r + e.r){
+      const overlap = player.r + e.r - dist;
+      const ang = Math.atan2(player.y - e.y, player.x - e.x);
+      // 推開敵人
+      e.x -= Math.cos(ang) * overlap * 0.5;
+      e.y -= Math.sin(ang) * overlap * 0.5;
+      // 玩家不會被推
+      
+      // 衝刺撞擊敵人
+      if(player.dashing){
+        e.hp -= 50; // 衝刺撞擊對敵人造成巨大傷害
+        showDamage(e.x, e.y - 30, 50, "#ffffff");
+      }
+    }
+  }
+}
+
+function tryDash(){
+  if(player.dashCooldown === 0){
+    player.dashTime = player.dashDuration;
+    player.dashCooldown = player.dashCooldownMax;
+  }
+}
+
+
+// 遊戲主迴圈
+function gameLoop(){
+  // 清除畫布
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  
+  // 更新與繪製順序
+  updatePlayer();
+  updateEnemies();
+  updateBullets();
+  updateBlackHoles();
+  updateParticles();
+  updateDamageNumbers(); // 這裡已經不會報錯
+
+  drawBackground();
+  drawBlackHoles();
+  drawEnemies();
+  drawBullets();
+  drawPlayer();
+  drawParticles();
+  drawDamageNumbers();
+
+  // 遊戲結束判定 (簡單版)
+  if(player.hp <= 0){
+    ctx.fillStyle = 'rgba(255, 0, 0, 0.5)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'white';
+    ctx.font = '50px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText("GAME OVER", canvas.width/2, canvas.height/2);
+  }
+
+  // 更新 HUD
+  document.getElementById('shield').textContent = Math.max(0, Math.floor(player.shield));
+  
+  requestAnimationFrame(gameLoop);
+}
+
+// 繪製敵人主函式（將 drawPirateShip 包含進去）
+function drawEnemies(){
+  for(const e of enemies){
+    drawPirateShip(e);
+  }
+}
+
+// 啟動遊戲
+gameLoop();
+
+</script>
+</body>
+</html>
